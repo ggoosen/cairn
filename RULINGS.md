@@ -1116,7 +1116,106 @@ issued_at (unforgeable); arrival consumption is hard single-use (replays
 refused, including within one daemon lifetime via the admitted-pairings
 set). Treat an unexpired unconsumed token like a credential.
 
-## R58 — Manual handoff review produces local proposals only
+## R58 — The iroh wire is DEFERRED, not blocked (operator-ruled 2026-08-16)
+
+Do not adopt a Go iroh binding now. The transport seam in
+`internal/peer/transport.go` stays, and Tailscale remains the shipped wire.
+
+Rejected explicitly, with the reason: `github.com/tmc/go-iroh` is a pure-Go
+port that maps onto the seam almost verbatim and was demonstrated working
+(two endpoints, round trip by public key, in a sandbox). It is nevertheless
+refused for now because it is v0.0.0, untagged, single-author, unaffiliated
+with n0, days old, and vendors a quic-go fork plus a patched `crypto/tls`
+into the process that holds the device signing key — and because it moves
+Cairn's Go floor to 1.26, which R52 makes a recorded decision rather than a
+side effect.
+
+The decisive point is need, not risk tolerance: iroh buys NAT traversal for
+nodes WITHOUT a tailnet, which is a distribution problem Cairn does not yet
+have. Waiting costs nothing because the seam already exists and a second
+transport is exercised in the test suite.
+
+Revisit when the binding has tags and adopters, or when n0 ships Go bindings
+in `iroh-ffi`. Until then `cairn net` must keep saying plainly that the iroh
+transport is not built, and must not imply it is merely hardware-gated.
+
+## R59 — Mutes are DELETED from the spec; positive grants only stands (operator-ruled 2026-08-16)
+
+Spec §7.1/§4.5 list a `mute(...)` verb; spec §7.2 says grants are positive
+only. Those cannot both hold, and the resolution is to drop the mute.
+
+Reasoning: negative grants make composition ambiguous the moment they nest
+(grant `a/*`, mute `a/b/*`, grant `a/b/c` — which wins, and can an auditor
+predict it?), and D3's capability `resource_selectors` already deliver what
+mutes were reaching for: confinement to a subtree, positively expressed,
+with typed refusals. No event, op or verb was ever built, so nothing is
+removed from the running system.
+
+Consequence: no negative selector may be added under D3's grammar. The
+selector charset stays topic-name-plus-`*`, and `!a/*` remains refused at
+mint (already tested).
+
+## R60 — No third ranking profile until an exploration surface exists (operator-ruled 2026-08-16)
+
+Spec §13.4 asks whether `explore()`-style traversal needs its own ranking
+profile. Closed: there is no `explore` surface, and weighting a traversal
+that does not exist is backwards. Reopen only if such a surface is designed,
+at which point the profile is part of that design rather than a prerequisite
+to it.
+
+## R61 — Send never blocks; ladder rungs 6–7 do not reject pre-ack (operator-ruled 2026-08-16)
+
+Spec §8.2's degradation ladder and the "send never blocks" guarantee pull in
+opposite directions at rungs 6–7. The guarantee wins.
+
+- **Rung 7** refuses a write only when the write physically cannot succeed.
+  That is reality reporting itself, not a policy decision, and it needs no
+  reserved-capacity accounting.
+- **Rung 6** stays warn-only: computed, reported, fail-open.
+
+Reasoning: an agent hits disk pressure at exactly the moment it most needs
+to record something, and a pre-ack rejection under reserved-capacity
+accounting would break the product's central promise precisely then. The
+emergency reserve (rulings §11) already exists for the genuinely-full case
+and is released by explicit operator command, which is the right shape for a
+decision with that consequence.
+
+This ratifies the shipped behaviour; no code change is required. The §8.2
+text is superseded on this point.
+
+## R62 — Near-duplicate identity is a NORMALISED-TEXT hash when it is needed (operator-ruled 2026-08-16)
+
+S8's duplicate penalty ships on exact content-address identity (same BLAKE3
+body object), which by construction cannot catch the near-identical chunks
+CAPTURE C3 would produce. When that gap needs closing, close it with a
+**normalised-text hash** — lowercase, collapse whitespace, strip markdown —
+recorded in the explanation so an external verifier reproduces it.
+
+Rejected: shingle/MinHash signatures, which add shingle-size and permutation
+parameters that must themselves be recorded and reconciled under R51, for a
+penalty capped at 0.15. Rejected absolutely: a live embedder cosine — R51
+requires reconciliation by an EXTERNAL verifier, and reproducing a cosine
+needs that model at that version on a node whose embedder is optional.
+
+Not urgent: implement with C3, not before.
+
+## R63 — The three standing confirmations are CONFIRMED as implemented (operator-ruled 2026-08-16)
+
+Three questions had conservative implementations in place and blocked
+nothing. All three are confirmed as shipped, closing them:
+
+- **FIX-A6 residual** — when a link append fails AFTER the publish is
+  durable, the conservative error-return stands. Cairn never claims success
+  for an incomplete request, and the residual window is documented.
+- **R38** — bootstrap-trust retention breadth as implemented.
+- **R40/R41** — the fork-repair revoke-bundling backfill as implemented.
+
+Confirmation, not redesign: each ratifies behaviour already under test.
+
+## R64 — Manual handoff review produces local proposals only
+
+*(Numbered R58 on master when written; renumbered at the 2026-12 merge because
+R58–R63 were already taken by the operator rulings of 2026-08-16.)*
 
 Operator request (2026-11-03): manually review existing handoff notes and
 produce proposals for approval without changing memory. The first milestone
@@ -1129,7 +1228,7 @@ is added. All source and proposal prose remains untrusted data. Output files
 are exclusive-create, outside the portable mesh, and never automatically ingested.
 This is a bounded review workflow, not an assertion that proposals are correct.
 
-### R58.1 — Review verification and future usefulness (2026-11-08)
+### R64.1 — Review verification and future usefulness (2026-11-08)
 
 Every proposal declares observation, hypothesis, or tested_rule, explains its
 verification basis, supplies an explicit outcome-evidence array, and proposes
@@ -1140,3 +1239,48 @@ verification remains a reviewer claim requiring human assessment. No tests
 are executed and approval still cannot apply changes. Reviewer guidance covers
 successful approaches and durable preferences as well as failures, and avoids
 redundant transient state. Transcript capture remains a separate milestone.
+
+## R65 — A superseded message never ranks above a live message that supersedes it (operator-ruled 2026-12-26)
+
+Answers the RULING-NEEDED in `internal/rank/supersede.go` (BUILD-PLAN D16,
+sprint S19): how strong is supersession? The bounded additive penalty shipped
+as the interim was measured not to meet D16's acceptance criterion, and no
+bounded additive term can, because percentile normalisation over the candidate
+set puts a 0.75–0.90 gap between two matching documents.
+
+**Ruling:** when a superseded message and a live message that supersedes it are
+both in the same result set, the superseded message may never rank above the
+other. It is a hard ordering constraint applied after scoring, not a weight. It
+is recorded as an explicit why-ranked component, so the delivered order stays
+reproducible by an external verifier (R47/R51). It demotes and never hides: the
+superseded message stays in search results, stays fetchable, and keeps its
+attribution.
+
+**Implementation readings** (the implementer's, taken from the text above; the
+operator ruled the paragraph, not these):
+
+1. **Both P0 and P2, both search and digest.** An ordering rule over a recorded
+   relation is not a §9.1 weight, so the "P0 has no penalty term" argument does
+   not reach it. No score changes under any profile.
+2. **The result set is what is returned, not what was considered.** In search
+   the rule runs after the top-K cut, so it never changes which messages come
+   back. If the superseder missed the cut, nothing binds: the superseded
+   message keeps its place, marked `superseded_by`. The digest has no top-K
+   cut, so there the rule runs over every candidate before the budget is spent.
+   On both surfaces a tight budget can drop a message the rule moved down.
+3. **Only recorded, live relations bind, and every one of them does.** A
+   retracted superseder binds nothing. A message superseded by two live
+   messages goes below both. In a chain A→B→C with all three present the order
+   is C, B, A; if B is absent, C does not bind A, because nobody asserted that.
+4. **Mutual supersession** (two devices each superseding the other's message)
+   has no satisfying order. Those pairs keep score order and the trace says so.
+5. **No exception for mandatory inclusion.** A pinned or addressed message is
+   placed below its superseder like any other, which can cost it the head of
+   the digest. If the budget then drops it, it is counted in
+   `omitted_mandatory_count`.
+6. **The 0.15 P2 penalty (`SupersessionPenaltyCap`) stays.** It moves a stale
+   fact relative to unrelated results, which this rule does not do.
+
+The recorded component is the `order:` line: base rank, final rank, and the
+superseders the result was held below. Replay: take results in base-rank order,
+repeatedly emitting the first whose held-below messages have all been emitted.
