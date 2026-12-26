@@ -32,7 +32,7 @@ scorecards.
 *It reports nothing*, because every kill criterion in `claims.yaml` is still
 `signoff: pending`. **An unfalsifiable number is worse than no number, because
 it looks like evidence.** No command prints a metric, a comparison, or a
-verdict; every scorecard stamps `evidence: false` and its reason into its own
+verdict while its criteria are unsigned; every such scorecard stamps `evidence: false` and its reason into its own
 bytes; and `cmd/cairn-eval/darkness_test.go` runs the real commands and fails
 if any of that erodes.
 
@@ -102,6 +102,7 @@ cairn-eval backends              # what each memory condition is, and what it mo
 cairn-eval ablations -v          # E4's arms, their fidelity, and what they cannot show
 cairn-eval smoke                 # plumbing check; writes labelled run records
 
+cairn-eval killtest    -corpus <dir>               # Cairn vs grep vs flat notes (below)
 cairn-eval measure     -corpus <dir> [-arms all]   # E4: baselines × ablations
 cairn-eval growth      -corpus <dir> [-scales …]   # E9: recall under corpus growth
 cairn-eval adversarial [-list]                     # E6: planted prompt injections
@@ -111,7 +112,7 @@ cairn-eval corpus verify <dir>   # bytes still match the manifest checksums
 cairn-eval corpus mine …         # normalize mined human labels into a corpus
 ```
 
-`measure` and `growth` refuse an INDEPENDENT corpus while the criteria they
+`killtest`, `measure` and `growth` refuse an INDEPENDENT corpus while the criteria they
 bear on are unsigned, with no override flag. Running the synthetic sample is
 fine — it is labelled not-evidence and its job is to prove the plumbing.
 Running mined human ground truth produces the first half of real evidence, and
@@ -125,6 +126,71 @@ The driver builds `cairn` from the enclosing repository with
 `-tags sqlite_fts5,cairn_testhooks`. Point `CAIRN_EVAL_BINARY` at a prebuilt
 binary to evaluate a release artifact instead. `CAIRN_EVAL_KEEP=1` leaves a
 throwaway instance's directory on disk for inspection.
+
+## The kill test: does Cairn beat grep?
+
+One command runs B1 (grep over transcripts), B2 (flat notes) and B5 (Cairn)
+over one corpus and compares them query by query.
+
+1. **Sign the criteria**, before looking at any result. In `claims.yaml`, read
+   these three rows, edit the threshold if you disagree with it, and replace
+   `signoff: pending` with today's date (`YYYY-MM-DD`):
+   - `PROD-beats-alternatives`: the kill criterion itself.
+   - `RET-success5`: the output includes Cairn's Success@5, which this row rules on.
+   - `RET-graceful-degradation`: the output includes the lexical-only top-10 hit
+     rate, which this row rules on.
+2. **Acquire a corpus**: [corpora/ACQUISITION.md](corpora/ACQUISITION.md). GitHub
+   duplicate issues are the strongest signal. At least 20 scored queries are
+   needed for an interval at all; aim for hundreds.
+3. **Run it**, from the repository root:
+
+   ```sh
+   make killtest CORPUS=eval/corpora/<dir>
+   ```
+
+   It uses the holdout queries, or all of them if the corpus holds none out.
+   Until all three rows are signed it refuses an independent corpus. Over a
+   project-authored corpus such as `corpora/sample-plumbing-v1` it always runs
+   and never prints a number, signed or not.
+
+**Reading the output.** The table gives each condition's metrics, then the
+paired differences `B5 − B1` and `B5 − B2` with 95% intervals from resampling
+queries. One number decides, and it was fixed before any corpus was run:
+**nDCG@10, B5 − B1**.
+
+| Ruling | When | Meaning |
+|---|---|---|
+| `NOT FIRED` | whole interval above zero | Cairn ranked better than grep |
+| `FIRED` | interval includes zero | no win was shown; a larger corpus might show one |
+| `FIRED` | whole interval below zero | Cairn ranked worse than grep |
+| `NO RULING` | fewer than 20 scored queries | this corpus cannot decide it |
+
+Four things to keep in mind:
+
+- **It compares retrieval, not outcomes.** The claim is registered against agent
+  task success (E5), which is not built. Winning here is necessary, not enough.
+- **Check the `B5 mode` line.** With no embedder it says `lexical_only`: Cairn as
+  installed by default, and no statement about hybrid search. To test hybrid,
+  set `CAIRN_EMBED_PYTHON` to the absolute path of a Python that has
+  `sentence-transformers`; the run then waits for the corpus to be embedded and
+  says `full`. The two are different products, so report which one you ran.
+- **Cost is reported, not scored.** The budget is set too large to bind so that
+  every condition is scored on the same number of results. "Mean chars handed
+  over" shows what each spent. The claim also asks for "equal or lower token
+  cost"; that half is for you to judge from this row.
+- **B1's modelling is a choice.** It is a literal match, all words then any word,
+  in file order. If you think that is too weak or too strong a grep, change it
+  before you run, not after.
+
+**On your own handoff notes: not as they stand.** A corpus needs, for each
+question, the ids of the notes a person judged relevant, and the loader refuses
+one without them. Handoff notes carry no such labels, and nothing here invents
+them. If your notes are markdown files that link to each other,
+`cairn-eval corpus mine docs -independent=false` can use the links as weak
+labels; otherwise someone has to write the questions and mark the answers. Either
+way the labels come from this project's own operator, so the corpus must say
+`independent: false`, and the harness will treat it as a regression check and
+print no ruling.
 
 ## The memory conditions (BUILD-PLAN §5-E4)
 

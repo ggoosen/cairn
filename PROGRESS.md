@@ -7248,3 +7248,33 @@ otherwise a "no freshness" arm would also have removed supersession.
 top-K cut, search still returns the superseded message, marked. A pinned or
 addressed message that has been superseded loses its place at the head of the
 digest (R65 reading 5).
+
+---
+
+## The kill test is one command (2026-12-26)
+
+`make killtest CORPUS=<dir>` (`cairn-eval killtest`) runs B1, B2 and B5 over one
+corpus on the search surface and writes one scorecard with paired per-query
+differences and bootstrap intervals. It stays dark until the operator signs
+`PROD-beats-alternatives`, `RET-success5` and `RET-graceful-degradation`; the
+last two because the output shows numbers they rule on. **No signoff was changed
+and `darkness_test.go` is untouched.** No independent corpus has been run.
+
+Fixed in advance: nDCG@10 of B5 − B1 decides, and the criterion fires unless the
+whole 95% interval is above zero. The runbook is in `eval/README.md`.
+
+Four harness faults this comparison would have hit, fixed here:
+
+- At the default 1500-character budget Cairn drops whole results while the file
+  baselines are scored on every match, so B5 was scored on fewer results than
+  B1. The kill test uses a budget that does not bind and reports payload size.
+  `measure` still uses the default budget and still has this asymmetry.
+- With an embedder, queries could run before the corpus was embedded. The runner
+  now waits for the backlog, and fails if embedding stalls.
+- A run whose retrieval mode changed part-way recorded only the last mode. The
+  kill test now refuses such a run.
+- A query beginning with a dash was parsed as a flag by `cairn search`.
+
+**Limits.** This is a retrieval comparison; the claim is registered against agent
+task success (E5, not built). The semantic path was exercised with a stand-in
+embedder, not the real model.

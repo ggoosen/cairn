@@ -68,8 +68,13 @@ type Outcome struct {
 	Rankings map[string]metric.Ranking
 	// Excluded is per query id, the reason it cannot be scored at all.
 	Excluded map[string]string
-	// RetrievalMode is what the system reported (full | lexical_only).
+	// RetrievalMode is what the system last reported (full | lexical_only), and
+	// Modes counts every mode it reported. More than one entry means the
+	// condition changed product part-way through the run.
 	RetrievalMode string
+	Modes         map[string]int
+	// PayloadChars is the total text handed over across every scored query.
+	PayloadChars int
 	// Profile is the ranking profile observed in the published arithmetic,
 	// empty when no explanation was read.
 	Profile string
@@ -184,6 +189,12 @@ func Run(ctx context.Context, opts Options, cond Condition, mat Material) (*Outc
 		}
 	}
 
+	if s, ok := b.(backend.Settler); ok {
+		if err := s.Settle(ctx); err != nil {
+			return nil, fmt.Errorf("waiting for %s to finish indexing: %w", cond, err)
+		}
+	}
+
 	run := result.NewRun(result.KindMeasurement, opts.Seed, meta, mat.ResultCorpus())
 	run.Label = opts.Label
 	run.Note("condition %s; arm mechanism: %s", cond, cond.Arm.Mechanism)
@@ -196,6 +207,7 @@ func Run(ctx context.Context, opts Options, cond Condition, mat Material) (*Outc
 		RunID:     run.RunID,
 		Rankings:  map[string]metric.Ranking{},
 		Excluded:  map[string]string{},
+		Modes:     map[string]int{},
 	}
 	explainer, _ := b.(backend.Explainer)
 	needExplanations := cond.Arm.Rerank != nil || cond.Arm.ExpectProfile != "" || cond.Arm.RequiresEmbedder
@@ -220,6 +232,7 @@ func Run(ctx context.Context, opts Options, cond Condition, mat Material) (*Outc
 		}
 		if resp.RetrievalMode != "" {
 			out.RetrievalMode = resp.RetrievalMode
+			out.Modes[resp.RetrievalMode]++
 			run.Backend.RetrievalMode = resp.RetrievalMode
 		}
 
@@ -250,6 +263,7 @@ func Run(ctx context.Context, opts Options, cond Condition, mat Material) (*Outc
 			out.Rankings[q.ID] = append(out.Rankings[q.ID], r.Hit.ItemID)
 		}
 		rec.PayloadChars = len([]rune(resp.Payload))
+		out.PayloadChars += rec.PayloadChars
 		rec.ElapsedMS = resp.Elapsed.Milliseconds()
 		rec.Partial, rec.PartialReason = resp.Partial, resp.PartialReason
 		rec.InteractionID = resp.InteractionID
@@ -360,29 +374,67 @@ func (o *Outcome) Score(mat Material, seed int64) score.Section {
 		RetrievalMode: o.RetrievalMode,
 	}
 	sec := score.Section{Arm: arm, Runs: []string{o.RunID}, Notes: o.Notes}
+	if asked := len(mat.Queries) - len(o.Excluded); asked > 0 {
+		sec.MeanPayloadChars = o.PayloadChars / asked
+	}
+	sec.Metrics = aggregates(mat, seed, o.sample)
+	sec.Errors = len(o.Excluded)
+	return sec
+}
+
+// sample is one query's value under one metric.
+func (o *Outcome) sample(q Query, fn metric.Fn, k int) metric.Sample {
+	if reason, bad := o.Excluded[q.ID]; bad {
+		return metric.Sample{QueryID: q.ID, Excluded: true, Reason: reason}
+	}
+	return metric.Sample{QueryID: q.ID,
+		Value: score.Round(fn(o.Rankings[q.ID], metric.NewRelevanceSet(q.Relevant), k))}
+}
+
+// aggregates evaluates every metric at every cutoff over the material's queries.
+func aggregates(mat Material, seed int64, sample func(Query, metric.Fn, int) metric.Sample) []metric.Aggregate {
+	var out []metric.Aggregate
 	for _, k := range score.Cutoffs {
 		for name, fn := range metric.Fns() {
-			var samples []metric.Sample
+			samples := make([]metric.Sample, 0, len(mat.Queries))
 			for _, q := range mat.Queries {
-				s := metric.Sample{QueryID: q.ID}
-				if reason, bad := o.Excluded[q.ID]; bad {
-					s.Excluded, s.Reason = true, reason
-				} else {
-					s.Value = score.Round(fn(o.Rankings[q.ID], metric.NewRelevanceSet(q.Relevant), k))
-				}
-				samples = append(samples, s)
+				samples = append(samples, sample(q, fn, k))
 			}
-			sec.Metrics = append(sec.Metrics, name.Aggregate(k, samples, seed))
+			out = append(out, name.Aggregate(k, samples, seed))
 		}
 	}
 	// Fns() iterates a map, so the emitted order would otherwise vary run to
 	// run and make two scorecards over identical data diff noisily.
-	sort.SliceStable(sec.Metrics, func(i, j int) bool {
-		if sec.Metrics[i].K != sec.Metrics[j].K {
-			return sec.Metrics[i].K < sec.Metrics[j].K
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].K != out[j].K {
+			return out[i].K < out[j].K
 		}
-		return sec.Metrics[i].Metric < sec.Metrics[j].Metric
+		return out[i].Metric < out[j].Metric
 	})
-	sec.Errors = len(o.Excluded)
-	return sec
+	return out
+}
+
+// Pair compares two outcomes over the same questions: every aggregate is over
+// the per-query DIFFERENCE, treatment minus baseline, and its interval comes
+// from resampling queries. Pairing matters because queries vary far more in
+// difficulty than the systems differ; two separate intervals can overlap while
+// one system is ahead on almost every query. A query either side could not
+// score is excluded from the pair and counted.
+func Pair(treatment, baseline *Outcome, mat Material, seed int64) score.Comparison {
+	return score.Comparison{
+		Treatment: string(treatment.Condition.Backend),
+		Baseline:  string(baseline.Condition.Backend),
+		Surface:   string(treatment.Condition.Surface),
+		Difference: aggregates(mat, seed, func(q Query, fn metric.Fn, k int) metric.Sample {
+			t, b := treatment.sample(q, fn, k), baseline.sample(q, fn, k)
+			if t.Excluded {
+				return t
+			}
+			if b.Excluded {
+				return b
+			}
+			t.Value = score.Round(t.Value - b.Value)
+			return t
+		}),
+	}
 }

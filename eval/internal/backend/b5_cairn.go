@@ -131,6 +131,47 @@ func (b *cairnBackend) Write(ctx context.Context, item Item) (WriteReceipt, erro
 	return WriteReceipt{ItemID: item.ID, NativeID: res.MessageID, Elapsed: time.Since(start)}, nil
 }
 
+// Settle waits for the embedding backlog. `cairn send` acknowledges before its
+// message is embedded, by design, so a semantic run that queried immediately
+// would measure whatever fraction of the corpus had been embedded so far. With
+// no embedder the backlog never drains and is not waited for: that run is
+// lexical_only, and every response says so.
+func (b *cairnBackend) Settle(ctx context.Context) error {
+	if b.inst == nil {
+		return errors.New("B5: Open first")
+	}
+	last, progress := -1, time.Now()
+	for {
+		st, err := b.inst.Status(ctx)
+		if err != nil {
+			return err
+		}
+		embedder, _ := st["embedder"].(string)
+		if embedder == "" || strings.HasPrefix(embedder, "none") {
+			return nil
+		}
+		n, ok := st["pending_embeddings"].(float64)
+		if !ok {
+			return fmt.Errorf("cairn status reports embedder %q but no pending_embeddings, so the harness cannot tell when the corpus is embedded", embedder)
+		}
+		pending := int(n)
+		if pending == 0 {
+			return nil
+		}
+		if last < 0 || pending < last {
+			last, progress = pending, time.Now()
+		}
+		if time.Since(progress) > tunables.EmbedStallTimeout {
+			return fmt.Errorf("embedding stalled with %d item(s) left (embedder %q; %v)", pending, embedder, st["lexical_only_detail"])
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(tunables.EmbedSettlePoll):
+		}
+	}
+}
+
 func (b *cairnBackend) Retrieve(ctx context.Context, req Request) (*Response, error) {
 	if b.inst == nil {
 		return nil, errors.New("B5: Open first")
@@ -306,4 +347,7 @@ func (b *cairnBackend) Close(context.Context) error {
 	return err
 }
 
-var _ Backend = (*cairnBackend)(nil)
+var (
+	_ Backend = (*cairnBackend)(nil)
+	_ Settler = (*cairnBackend)(nil)
+)

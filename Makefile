@@ -30,7 +30,7 @@ ifneq ($(strip $(CAIRN_VERSION)),)
 GOLDFLAGS := -ldflags=-X=main.releaseVersion=$(CAIRN_VERSION)
 endif
 
-.PHONY: build test test-short test-race test-novec vet verify all install deploy fuzz eval eval-vet eval-test print-ldflags
+.PHONY: build test test-short test-race test-novec vet verify all install deploy fuzz eval eval-vet eval-test killtest print-ldflags
 
 all: vet test build
 
@@ -126,6 +126,15 @@ vet:
 # that will eventually be networked and stochastic. `make eval` runs the
 # harness's self-tests, which today are all still offline and free.
 eval: eval-vet eval-test
+
+# Cairn against grep and flat notes over one corpus, in one command. Prints no
+# number until the operator has signed the criteria it bears on: see "The kill
+# test" in eval/README.md. SPLIT and OUT are optional.
+#
+#   make killtest CORPUS=eval/corpora/<dir>
+killtest:
+	@test -n "$(CORPUS)" || { echo "usage: make killtest CORPUS=<corpus dir> [SPLIT=dev|holdout|all] [OUT=<dir>]" >&2; exit 2; }
+	cd eval && go run ./cmd/cairn-eval killtest -corpus "$(abspath $(CORPUS))" $(if $(SPLIT),-split "$(SPLIT)") $(if $(OUT),-out "$(abspath $(OUT))")
 
 eval-vet:
 	cd eval && go vet ./...

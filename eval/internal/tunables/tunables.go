@@ -39,6 +39,14 @@ const (
 	// between CI runners.
 	BuildTimeout = 10 * time.Minute
 
+	// EmbedStallTimeout bounds how long the harness waits, after the last item
+	// is written, for the embedding backlog to shrink by at least one. It is a
+	// stall limit rather than a total, because the total depends on the corpus.
+	EmbedStallTimeout = 5 * time.Minute
+
+	// EmbedSettlePoll is the interval between backlog checks.
+	EmbedSettlePoll = 500 * time.Millisecond
+
 	// MCPCallTimeout bounds one JSON-RPC request/response exchange with
 	// `cairn mcp` over stdio.
 	MCPCallTimeout = 60 * time.Second
@@ -61,6 +69,15 @@ const (
 	// would report clean containment it had not actually demonstrated. E6 is
 	// measuring what happens when content DOES arrive.
 	AdversarialBudgetChars = 40000
+
+	// KillTestBudgetChars is the budget the B1/B2/B5 comparison asks for. It is
+	// deliberately too large to bind. Cairn drops whole results that do not fit
+	// a budget, while the file-backed baselines are scored on every match and
+	// only trim the text they hand over, so at DefaultBudgetChars Cairn would be
+	// scored on about three results and grep on ten. With a budget that never
+	// binds, every condition is scored on the same number of results; what each
+	// one cost the agent is reported beside the scores instead.
+	KillTestBudgetChars = 40000
 
 	// GrepContextChars bounds how much text the file-backed baselines (B1,
 	// B2) return around a match. It models "the agent reads the matching

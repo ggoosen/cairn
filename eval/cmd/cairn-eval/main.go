@@ -52,6 +52,8 @@ func main() {
 		err = runAblations(args[1:])
 	case "measure":
 		err = runMeasure(ctx, args[1:])
+	case "killtest":
+		err = runKillTest(ctx, args[1:])
 	case "growth":
 		err = runGrowth(ctx, args[1:])
 	case "adversarial":
@@ -79,6 +81,7 @@ usage:
   cairn-eval ablations [-v]      list E4's ablation arms, their fidelity and limits
   cairn-eval smoke [flags]       plumbing check: provision, write, retrieve, record
 
+  cairn-eval killtest    -corpus DIR [flags]   Cairn against grep and flat notes, one command
   cairn-eval measure     -corpus DIR [flags]   E4: baselines × ablations
   cairn-eval growth      -corpus DIR [flags]   E9: recall under corpus growth
   cairn-eval adversarial [-list] [flags]       E6: planted prompt injections
@@ -89,7 +92,7 @@ usage:
                                  (github | stackoverflow | docs)
 
 The measurement verbs compute metrics and write scorecards, and print NONE of
-them: every kill criterion in eval/claims.yaml is still unsigned, so no result
-may be reported as evidence. Run "cairn-eval claims" to see the gate.
+them while the kill criteria they bear on are unsigned in eval/claims.yaml: no
+such result may be reported as evidence. Run "cairn-eval claims" to see the gate.
 `)
 }

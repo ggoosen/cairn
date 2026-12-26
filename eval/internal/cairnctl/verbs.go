@@ -147,7 +147,7 @@ type SearchOptions struct {
 // Search runs the hybrid search surface — BUILD-PLAN §3.4 E9's MEMORY surface,
 // the one that is not allowed to forget.
 func (i *Instance) Search(ctx context.Context, opts SearchOptions) (*SearchResult, error) {
-	args := []string{"search", opts.Query}
+	args := []string{"search"}
 	if opts.K > 0 {
 		args = append(args, "--k", strconv.Itoa(opts.K))
 	}
@@ -163,6 +163,9 @@ func (i *Instance) Search(ctx context.Context, opts SearchOptions) (*SearchResul
 	if opts.Thread != "" {
 		args = append(args, "--thread", opts.Thread)
 	}
+	// After "--": mined queries are other people's titles, and one that starts
+	// with a dash would otherwise be read as a flag.
+	args = append(args, "--", opts.Query)
 	out, err := i.Run(ctx, args...)
 	if err != nil {
 		return nil, err

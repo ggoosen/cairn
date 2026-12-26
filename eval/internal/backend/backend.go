@@ -210,6 +210,13 @@ type Explainer interface {
 	Explain(ctx context.Context, interactionID, messageID string) (string, error)
 }
 
+// Settler is implemented by a backend whose writes finish in the background.
+// The runner calls it once, after the last write and before the first question,
+// so that no query is asked of a half-built index.
+type Settler interface {
+	Settle(ctx context.Context) error
+}
+
 // New constructs a backend by id.
 func New(id ID) (Backend, error) {
 	switch id {

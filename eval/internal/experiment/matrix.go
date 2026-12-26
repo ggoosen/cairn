@@ -60,21 +60,26 @@ func (m Matrix) Run(ctx context.Context, opts Options) (*score.ScoreCard, []Fail
 			card.Note("NOT RUN — %s: %v", cond, err)
 			continue
 		}
-		sec := out.Score(m.Material, opts.Seed)
-		if out.EmptyForEveryQuery {
-			// Not a failure — the run happened and the zeros are real. But a
-			// condition that returned nothing for every single query is the
-			// one shape a reader must not skim past, so it is stamped on the
-			// section as well as noted on the run record.
-			sec.Notes = append(sec.Notes, "RETURNED NOTHING FOR EVERY QUERY — read the raw output before treating these zeros as a retrieval result.")
-			card.Note("%s returned zero results for every query; the zeros are real but so is the possibility that the condition was never properly exercised.", cond)
-		}
-		card.Add(sec)
+		out.AddTo(card, m.Material, opts.Seed)
 	}
 	if len(card.Sections) == 0 {
 		return card, failures, fmt.Errorf("no condition in the matrix ran; every one failed (see the scorecard's notes)")
 	}
 	return card, failures, nil
+}
+
+// AddTo scores this outcome onto a card.
+func (o *Outcome) AddTo(card *score.ScoreCard, mat Material, seed int64) {
+	sec := o.Score(mat, seed)
+	if o.EmptyForEveryQuery {
+		// Not a failure — the run happened and the zeros are real. But a
+		// condition that returned nothing for every single query is the
+		// one shape a reader must not skim past, so it is stamped on the
+		// section as well as noted on the run record.
+		sec.Notes = append(sec.Notes, "RETURNED NOTHING FOR EVERY QUERY — read the raw output before treating these zeros as a retrieval result.")
+		card.Note("%s returned zero results for every query; the zeros are real but so is the possibility that the condition was never properly exercised.", o.Condition)
+	}
+	card.Add(sec)
 }
 
 // AblationMatrix builds the E4 matrix BUILD-PLAN §3.4 specifies: every baseline

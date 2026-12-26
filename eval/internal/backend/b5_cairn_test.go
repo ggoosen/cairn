@@ -59,6 +59,11 @@ func TestCairnBackendRoundTrip(t *testing.T) {
 		t.Fatal("no retrieval_mode recorded; full vs lexical_only answers different claims")
 	}
 
+	// Mined queries are other people's titles; one may start with a dash.
+	if _, err := b.Retrieve(ctx, Request{Surface: SurfaceSearch, Query: "--config flag ignored", K: 5}); err != nil {
+		t.Fatalf("a query that looks like a flag was not treated as a query: %v", err)
+	}
+
 	dig, err := b.Retrieve(ctx, Request{Surface: SurfaceDigest, BudgetChars: 1500})
 	if err != nil {
 		t.Fatalf("digest: %v", err)

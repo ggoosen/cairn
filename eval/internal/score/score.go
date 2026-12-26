@@ -89,6 +89,9 @@ type Section struct {
 	Arm     Arm                `json:"arm"`
 	Runs    []string           `json:"run_ids"`
 	Metrics []metric.Aggregate `json:"metrics"`
+	// MeanPayloadChars is the text handed to the agent per query: what the
+	// scores above cost in context.
+	MeanPayloadChars int `json:"mean_payload_chars,omitempty"`
 	// Errors counts outcomes that could not be scored at all. A section with
 	// errors is not comparable to one without, and the count is what makes
 	// that visible.
@@ -96,9 +99,28 @@ type Section struct {
 	Notes  []string `json:"notes,omitempty"`
 }
 
+// Comparison is a paired difference between two conditions over the same
+// queries, Treatment minus Baseline. Like a section's metrics it is a number
+// under the same gate, not a verdict.
+type Comparison struct {
+	Treatment  string             `json:"treatment"`
+	Baseline   string             `json:"baseline"`
+	Surface    string             `json:"surface"`
+	Difference []metric.Aggregate `json:"difference"`
+}
+
+// Get returns one aggregate by metric and cutoff.
+func (c Comparison) Get(name metric.Name, k int) (metric.Aggregate, bool) {
+	return find(c.Difference, name, k)
+}
+
 // Get returns one aggregate by metric and cutoff.
 func (s Section) Get(name metric.Name, k int) (metric.Aggregate, bool) {
-	for _, m := range s.Metrics {
+	return find(s.Metrics, name, k)
+}
+
+func find(ms []metric.Aggregate, name metric.Name, k int) (metric.Aggregate, bool) {
+	for _, m := range ms {
 		if m.Metric == name && m.K == k {
 			return m, true
 		}
@@ -117,6 +139,10 @@ type ScoreCard struct {
 	Corpus   CorpusRef    `json:"corpus"`
 	Sections []Section    `json:"sections"`
 	BearsOn  []ClaimState `json:"bears_on"`
+
+	// Comparisons are paired differences between sections, where an experiment
+	// computes any.
+	Comparisons []Comparison `json:"comparisons,omitempty"`
 
 	// Evidence is FALSE whenever any bearing claim is unsigned. It is written
 	// into the file so a stray scorecard cannot be quoted without the

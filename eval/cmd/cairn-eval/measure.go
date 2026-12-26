@@ -124,12 +124,19 @@ func gateIndependentCorpus(reg *claims.Register, mat experiment.Material, armIDs
 		}
 		arms = append(arms, a)
 	}
-	bearsOn := ablation.BearsOn(arms)
+	return refuseUnsigned(reg, mat, ablation.BearsOn(arms))
+}
+
+// refuseUnsigned is the guard itself, over whichever claims a command bears on.
+func refuseUnsigned(reg *claims.Register, mat experiment.Material, bearsOn []string) error {
+	if !mat.CorpusRef.Independent {
+		return nil
+	}
 	ok, blocked := reg.Signed(bearsOn...)
 	if ok {
 		return nil
 	}
-	return fmt.Errorf(`corpus %q carries INDEPENDENT human labels, and this matrix bears on kill criteria that are not signed off:
+	return fmt.Errorf(`corpus %q carries INDEPENDENT human labels, and this run bears on kill criteria that are not signed off:
 
   %s
 
