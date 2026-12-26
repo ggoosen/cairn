@@ -25,16 +25,11 @@ import (
 // and returns (old, new). The bodies are near-identical on purpose: that is the
 // case supersession is about.
 //
-// It also publishes DISTRACTORS that match the same query, and that is not
-// padding — it is what makes the test a test. Percentile R spreads the pool
-// across [0,1], so in a TWO-candidate pool the R gap between first and second
-// is the entire 0.75 weight, twenty times the 0.15 demotion, and no bounded
-// demotion could ever reorder it. The gap between adjacent ranks is
-// 0.75/(n−1), so the demotion is worth roughly 0.15·(n−1)/0.75 ≈ (n−1)/5
-// positions: about 0.2 positions in a pair, about two positions in a pool of
-// ten, about twenty in the pool of 100 that a real search fuses. A two-document
-// fixture would therefore "fail" for reasons that have nothing to do with
-// supersession — measured, not assumed: see PROGRESS.md.
+// It also publishes DISTRACTORS that match the same query. Percentile R spreads
+// the pool across [0,1], so with ten of them the bounded SUP penalty alone is
+// worth about two positions. The case where the penalty can do nothing — two
+// matching documents, a 0.75 gap — is TestR65SupersededNeverOutranks, which is
+// where the ordering constraint is what is being tested.
 func twoFacts(t *testing.T, d *daemon.Daemon) (old, newer string) {
 	t.Helper()
 	a, err := d.Publish(daemon.PublishRequest{Actor: "operator",
@@ -124,12 +119,12 @@ func TestD16SupersededStopsOutrankingItsSuccessor(t *testing.T) {
 	}
 }
 
-// P0 is the DEFAULT profile and §9.1 gives it no penalty term, so the demotion
-// is P2-only until an author rules otherwise. Pinned either way, as the sprint
-// brief requires: under P0 the ordering is unchanged and the SUP term scores 0,
-// but the staleness SIGNAL is still delivered — the demotion is opt-in, the
-// warning is not.
-func TestD16P0IsUnchangedButStillWarns(t *testing.T) {
+// P0 is the DEFAULT profile and §9.1 gives it no penalty term, so supersession
+// must not move a P0 SCORE. R65 still moves the ORDER: the superseded message
+// drops to just beneath its successor, and nothing else changes relative order.
+// (Until R65 this test pinned an unchanged P0 order, the conservative reading of
+// the then-pending ruling.) The staleness signal is delivered regardless.
+func TestD16P0ScoresUnchangedOrderConstrainedAndWarns(t *testing.T) {
 	dir := initCairn(t)
 	d := startDaemon(t, dir)
 
@@ -138,11 +133,20 @@ func TestD16P0IsUnchangedButStillWarns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var beforeOrder []string
-	var beforeScores []float64
+	if o, n := searchRank(t, before, old), searchRank(t, before, newer); o == 0 || n == 0 || o > n {
+		t.Fatalf("precondition: the older fact must lead before supersession (old=%d new=%d)", o, n)
+	}
+	var wantOrder []string
+	beforeScores := map[string]float64{}
 	for _, r := range before.Results {
-		beforeOrder = append(beforeOrder, r.MessageID)
-		beforeScores = append(beforeScores, r.Score)
+		beforeScores[r.MessageID] = r.Score
+		if r.MessageID == old {
+			continue
+		}
+		wantOrder = append(wantOrder, r.MessageID)
+		if r.MessageID == newer {
+			wantOrder = append(wantOrder, old)
+		}
 	}
 
 	supersedeOK(t, d, old, newer, "")
@@ -151,12 +155,12 @@ func TestD16P0IsUnchangedButStillWarns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(after.Results) != len(beforeOrder) {
-		t.Fatalf("P0 result count changed: %d then %d", len(beforeOrder), len(after.Results))
+	if len(after.Results) != len(wantOrder) {
+		t.Fatalf("P0 result count changed: %d then %d", len(wantOrder), len(after.Results))
 	}
 	for i, r := range after.Results {
-		if r.MessageID != beforeOrder[i] {
-			t.Fatalf("P0 order changed at %d: %s became %s", i, beforeOrder[i], r.MessageID)
+		if r.MessageID != wantOrder[i] {
+			t.Fatalf("P0 order at %d: got %s, want %s", i, r.MessageID, wantOrder[i])
 		}
 		// Scores are NOT compared for bit-equality here: the two searches run at
 		// different wall times and freshness legitimately decays between them.
@@ -164,9 +168,9 @@ func TestD16P0IsUnchangedButStillWarns(t *testing.T) {
 		// time is a fixture rather than a clock —
 		// rank.TestD16P0ProfilesUnaffected and
 		// rank.TestD16UnsupersededScoresAreBitIdentical. What this asserts is
-		// the property those cannot: that the real daemon's P0 ORDER over a
-		// real projection is untouched, and by more than a rounding step.
-		if delta := r.Score - beforeScores[i]; delta > 1e-6 || delta < -1e-6 {
+		// the property those cannot: that the constraint moved a position on the
+		// real daemon without moving the score behind it.
+		if delta := r.Score - beforeScores[r.MessageID]; delta > 1e-6 || delta < -1e-6 {
 			t.Fatalf("P0 score at %d moved by %v — more than freshness decay over one test", i, delta)
 		}
 	}
@@ -178,7 +182,7 @@ func TestD16P0IsUnchangedButStillWarns(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("P0 dropped the staleness signal; the demotion is opt-in, the warning is not")
+		t.Fatal("P0 dropped the staleness signal")
 	}
 	// and the trace says so in as many words rather than printing a bare zero
 	text, err := d.WhyRanked(after.InteractionID, old)
@@ -227,12 +231,14 @@ func TestD16WhyRankedReconcilesWithTheDemotion(t *testing.T) {
 				t.Fatal(err)
 			}
 			sawDemotion := false
+			var trace []tracedOrder
 			for _, r := range out.Results {
 				text, err := d.WhyRanked(out.InteractionID, r.MessageID)
 				if err != nil {
 					t.Fatal(err)
 				}
 				comp := reconcileAgainstReturned(t, text, r.Score)
+				trace = append(trace, tracedOrder{id: r.MessageID, score: r.Score, text: text})
 				if r.MessageID != old {
 					continue
 				}
@@ -257,6 +263,8 @@ func TestD16WhyRankedReconcilesWithTheDemotion(t *testing.T) {
 				t.Fatal("the superseded message never appeared in the results, so the demotion was never reconciled")
 			}
 
+			reconcileOrder(t, trace, old, newer)
+
 			// The DIGEST surface persists its own explanation record. Until
 			// D16 that was a second inline assembly of the same fields, and it
 			// was one call short: it filled the P2 terms but not the
@@ -270,6 +278,7 @@ func TestD16WhyRankedReconcilesWithTheDemotion(t *testing.T) {
 				t.Fatal(err)
 			}
 			sawInDigest := false
+			trace = nil
 			for _, line := range strings.Split(dout.Payload, "\n") {
 				m := digestScoreLine.FindStringSubmatch(line)
 				if m == nil {
@@ -280,6 +289,7 @@ func TestD16WhyRankedReconcilesWithTheDemotion(t *testing.T) {
 					t.Fatal(err)
 				}
 				reconcileAgainstReturned(t, text, rank.ParseDec(m[2]))
+				trace = append(trace, tracedOrder{id: m[1], score: rank.ParseDec(m[2]), text: text})
 				if m[1] != old {
 					if strings.Contains(text, "superseded by ") {
 						t.Fatalf("digest trace claims an unsuperseded message is superseded:\n%s", text)
@@ -294,6 +304,7 @@ func TestD16WhyRankedReconcilesWithTheDemotion(t *testing.T) {
 			if !sawInDigest {
 				t.Fatal("the superseded message was not in the digest, so the digest trace was never checked")
 			}
+			reconcileOrder(t, trace, old, newer)
 		})
 	}
 }

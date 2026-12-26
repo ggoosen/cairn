@@ -136,3 +136,21 @@ func TestGarbageIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// The R65 ordering line is read, and stays out of the arithmetic.
+func TestParseOrderConstraint(t *testing.T) {
+	const line = "  order: base rank 1 → final rank 3; held below 01J8ZA,01J8ZB; mutual supersession, not enforced against 01J8ZC   (R65: not an additive score term)\n"
+	e, err := Parse(strings.Replace(sample, "  total ", line+"  total ", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.BaseRank != 1 || strings.Join(e.HeldBelow, " ") != "01J8ZA 01J8ZB" || e.Rank != 3 {
+		t.Fatalf("order line parsed wrong: base %d, held %v, rank %d", e.BaseRank, e.HeldBelow, e.Rank)
+	}
+	if err := e.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(strings.Replace(sample, "  total ", "  order: something else\n  total ", 1)); err == nil {
+		t.Fatal("an order line in an unknown format must fail, not be ignored")
+	}
+}

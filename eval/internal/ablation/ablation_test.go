@@ -166,3 +166,19 @@ func TestBaselinesRefuseNativeArms(t *testing.T) {
 		}
 	}
 }
+
+// An ablation re-sort must not also ablate supersession (R65).
+func TestRerankKeepsTheSupersessionConstraint(t *testing.T) {
+	mk := func(id string, r float64, held ...string) Ranked {
+		return Ranked{Exp: &explain.Explanation{MessageID: id, HeldBelow: held,
+			Terms: map[string]explain.Term{explain.TermR: {Name: explain.TermR, Value: r, Weight: 1}}}}
+	}
+	out := byScoreWithout(explain.TermF)([]Ranked{mk("new", 0.1), mk("old", 0.9, "new"), mk("other", 0.5)})
+	got := ""
+	for _, r := range out {
+		got += r.Exp.MessageID + " "
+	}
+	if got != "other new old " {
+		t.Fatalf("got %q", got)
+	}
+}

@@ -28,51 +28,35 @@ package rank
 // asks "has this fact been replaced?", which is a property of the candidate
 // alone. It is therefore computed once, before any ordering exists, and is
 // order-independent by construction rather than by a pass that restores it.
+// (That is the SUP feature. The ordering constraint below necessarily runs
+// last, on the finished order.)
 //
-// RULING-NEEDED — the weight, and whether P0 carries the term at all.
-// Spec §9.1 enumerates exactly two penalties (duplicate, thread saturation),
-// caps each at 0.15, and gives P0 profiles none. It says NOTHING about
-// supersession, because §9.1 predates the idea; BUILD-PLAN D16 requires the
-// demotion but names no magnitude and no profile. Two decisions therefore have
-// no authority behind them, and both are taken at their most conservative
-// reading pending an author ruling:
+// TWO MECHANISMS, and only one of them is the guarantee (R65).
 //
-//  1. MAGNITUDE. The cap is config.SupersessionPenaltyCap = 0.15, the only
-//     penalty bound §9.1 states. Introducing a new, larger magnitude class
-//     would be redesigning §9.1 rather than extending it, and a demotion large
-//     enough to bury the old fact is a deletion in all but name.
-//  2. PROFILE. P2 only, because §9.1 gives P0 no penalty term at all and
-//     changing the DEFAULT ranking function on no spec authority is exactly
-//     the redesign the precedence rule forbids. The consequence is stated
-//     plainly rather than hidden: under the default P0 profile a superseded
-//     fact is MARKED but not demoted, so an operator who wants the demotion
-//     opts into P2. The staleness signal itself (which message ended this one,
-//     and when) is profile-INDEPENDENT and rides every result under both
-//     profiles, so the E9 metrics this exists to make measurable can be
-//     computed without opting in.
+//  1. THE ORDERING CONSTRAINT — ApplySupersessionOrder, below. Inside one
+//     result set, a superseded message is never placed above a live message
+//     that supersedes it. This is what makes "stops outranking its
+//     replacement" true, and it applies under EVERY profile: it is a rule over
+//     a recorded relation, not a weight, so it needs no term in §9.1 and P0's
+//     scores are untouched by it.
+//  2. THE BOUNDED PENALTY — the SUP term, config.SupersessionPenaltyCap, P2
+//     profiles only (§9.1 gives P0 no penalty term). It moves a stale fact
+//     relative to UNRELATED results, which the constraint deliberately does
+//     not. It cannot deliver the guarantee and is not asked to.
 //
-// Recorded in PROGRESS.md under "Author rulings needed".
+// Why the penalty alone was not enough, kept because it is the argument for
+// the constraint: percentile normalisation runs over the CANDIDATE SET, so two
+// matching documents normalise to R=1.0 and R=0.0. Measured on a real daemon,
+// the stale fact still led 0.6755 to 0.0755 after the full 0.15 demotion. No
+// bounded additive term closes a 0.75 gap, and one large enough to do so would
+// bury the old fact, which is deletion in all but name. Ordering demotes
+// without hiding. The operator ruled for it on 2026-12-26: RULINGS.md R65.
 
-// MEASURED 2026-08-19 (PROGRESS.md "D16 verification"): the conservative
-// reading above does NOT satisfy D16's acceptance criterion. End to end on a
-// real daemon, superseding A by B moved A from 0.7900 to 0.6755 and B from
-// 0.0400 to 0.0755 — the demotion fires, but the stale fact still outranks its
-// replacement. The cause is structural, not a bug: percentile normalisation
-// runs over the CANDIDATE SET, so two matching documents normalise to R=1.0
-// and R=0.0, a 0.75 gap under P2 that no 0.15-bounded additive term can close.
-// Re-running with 25 extra unrelated messages gave identical numbers, so this
-// is not a small-corpus artifact — it is what percentile does whenever few
-// documents match, which is the normal shape of a specific query.
-//
-// So the ruling above is not merely about magnitude. A bounded additive term
-// cannot deliver the criterion in principle; only a hard ordering constraint
-// (a superseded message never ranks above the one superseding it, recorded as
-// a why-ranked component so R47/R51 still reconciles) or digest-only exclusion
-// can. The comment above is right that burying a fact is deletion in all but
-// name — which is an argument for the ORDERING constraint over a bigger
-// number, since ordering demotes without hiding.
+import (
+	"container/heap"
 
-import "github.com/ggoosen/cairn/internal/config"
+	"github.com/ggoosen/cairn/internal/config"
+)
 
 // hasSupersession reports whether this profile scores the supersession term.
 // Mirrors S8's hasPenalties: under a profile that does not, the feature is not
@@ -107,4 +91,144 @@ func (w weightSet) applySupersession(comp *Components, c Candidate) {
 		return
 	}
 	comp.Sup = supersededFeature(c.SupersededBy)
+}
+
+// ApplySupersessionOrder enforces R65 on one result set. `ordered` must already be in its final score order AND already cut to
+// the set being returned. `live` maps a message to every live message that
+// supersedes it — all of them, not just the earliest, because the constraint
+// binds against each.
+//
+// THE RULE, stated so it can be replayed by hand from the recorded components:
+// number the results in their incoming order (BaseRank). Then repeatedly emit
+// the lowest-numbered result whose HeldBelow messages have all been emitted.
+// So a superseded result drops to just beneath the last of its superseders and
+// no further, nothing else changes relative order, and a chain A→B→C comes out
+// C, B, A.
+//
+// WHAT DOES NOT BIND. A superseder outside the set: the relation is recorded
+// on the result either way, but there is nothing here to be placed below. A
+// retracted superseder: it is not in `live`. And a superseder on a CYCLE with
+// the message (two devices each superseding the other's): "each below the
+// other" has no solution, so those pairs keep their base order and are
+// recorded in HoldCycle rather than silently dropped.
+//
+// It never changes a score and never removes a result, so the returned slice
+// is a permutation of the input. When nothing binds, the input comes back
+// untouched with BaseRank 0, which is what keeps the stored records of an
+// unsuperseded corpus byte-identical.
+func ApplySupersessionOrder(ordered []Scored, live map[string][]string) []Scored {
+	if len(live) == 0 || len(ordered) < 2 {
+		return ordered
+	}
+	pos := make(map[string]int, len(ordered))
+	for i := range ordered {
+		pos[ordered[i].MessageID] = i
+	}
+	above := make([][]int, len(ordered)) // above[i]: in-set superseders of i
+	related := false
+	for i := range ordered {
+		for _, id := range live[ordered[i].MessageID] {
+			if p, ok := pos[id]; ok && p != i {
+				above[i] = append(above[i], p)
+				related = true
+			}
+		}
+	}
+	if !related {
+		return ordered
+	}
+
+	comp := stronglyConnected(above)
+	waiting := make([]int, len(ordered))    // unmet HeldBelow count
+	releases := make([][]int, len(ordered)) // releases[p]: results held below p
+	for i := range ordered {
+		s := &ordered[i]
+		s.BaseRank, s.HeldBelow, s.HoldCycle = i+1, nil, nil
+		for _, p := range above[i] {
+			if comp[p] == comp[i] {
+				s.HoldCycle = append(s.HoldCycle, ordered[p].MessageID)
+				continue
+			}
+			s.HeldBelow = append(s.HeldBelow, ordered[p].MessageID)
+			waiting[i]++
+			releases[p] = append(releases[p], i)
+		}
+	}
+
+	ready := &intHeap{}
+	for i, n := range waiting {
+		if n == 0 {
+			*ready = append(*ready, i) // ascending, so already a valid heap
+		}
+	}
+	out := make([]Scored, 0, len(ordered))
+	for ready.Len() > 0 {
+		i := heap.Pop(ready).(int)
+		out = append(out, ordered[i])
+		for _, d := range releases[i] {
+			if waiting[d]--; waiting[d] == 0 {
+				heap.Push(ready, d)
+			}
+		}
+	}
+	return out
+}
+
+// stronglyConnected labels each node with its component (Tarjan). Two results
+// share a label exactly when each transitively supersedes the other, which is
+// the case where no ordering can satisfy both assertions.
+func stronglyConnected(edges [][]int) []int {
+	n := len(edges)
+	comp, index, low := make([]int, n), make([]int, n), make([]int, n)
+	onStack := make([]bool, n)
+	var stack []int
+	next, label := 1, 0
+	var visit func(v int)
+	visit = func(v int) {
+		index[v], low[v] = next, next
+		next++
+		stack = append(stack, v)
+		onStack[v] = true
+		for _, w := range edges[v] {
+			if index[w] == 0 {
+				visit(w)
+				low[v] = min(low[v], low[w])
+			} else if onStack[w] {
+				low[v] = min(low[v], index[w])
+			}
+		}
+		if low[v] != index[v] {
+			return
+		}
+		for {
+			w := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			onStack[w] = false
+			comp[w] = label
+			if w == v {
+				break
+			}
+		}
+		label++
+	}
+	for v := range edges {
+		if index[v] == 0 {
+			visit(v)
+		}
+	}
+	return comp
+}
+
+// intHeap is a min-heap of base positions.
+type intHeap []int
+
+func (h intHeap) Len() int           { return len(h) }
+func (h intHeap) Less(a, b int) bool { return h[a] < h[b] }
+func (h intHeap) Swap(a, b int)      { h[a], h[b] = h[b], h[a] }
+func (h *intHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *intHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
 }

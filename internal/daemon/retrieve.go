@@ -140,14 +140,21 @@ type componentsRecord struct {
 	// superseded message would be false about the item even where it is true
 	// about the score. Both omitted entirely when nothing supersedes the
 	// message, so an unsuperseded corpus stores byte-identical records.
-	Sup     string `json:"SUP,omitempty"`
-	SupBy   string `json:"superseded_by,omitempty"`
-	SupAt   string `json:"superseded_at,omitempty"`
-	RRF     string `json:"RRF"`
-	LexRank int    `json:"lex_rank"`
-	VecRank int    `json:"vec_rank"`
-	Score   string `json:"score"`
-	Weights struct {
+	Sup   string `json:"SUP,omitempty"`
+	SupBy string `json:"superseded_by,omitempty"`
+	SupAt string `json:"superseded_at,omitempty"`
+	// R65 ordering constraint: position before it ran, the in-set superseders
+	// this result was held below, and any ignored as mutual. Absent unless
+	// something in the result set was constrained, so an unsuperseded corpus
+	// still stores byte-identical records.
+	BaseRank  int      `json:"base_rank,omitempty"`
+	HeldBelow []string `json:"held_below,omitempty"`
+	HoldCycle []string `json:"hold_cycle,omitempty"`
+	RRF       string   `json:"RRF"`
+	LexRank   int      `json:"lex_rank"`
+	VecRank   int      `json:"vec_rank"`
+	Score     string   `json:"score"`
+	Weights   struct {
 		R   string `json:"R"`
 		S   string `json:"S,omitempty"`
 		F   string `json:"F"`
@@ -190,6 +197,7 @@ func buildExplanationRecord(s rank.Scored, profile rank.Profile, createdAt strin
 	rec.Weights.R, rec.Weights.F, rec.Weights.P = rank.Dec(wR), rank.Dec(wF), rank.Dec(wP)
 	fillP2Components(&rec, s, profile)
 	fillSupersessionEvidence(&rec, s)
+	rec.BaseRank, rec.HeldBelow, rec.HoldCycle = s.BaseRank, s.HeldBelow, s.HoldCycle
 	rec.CreatedAt = createdAt
 	rec.Mandatory = s.Mandatory
 	return rec
@@ -220,6 +228,29 @@ func fillP2Components(rec *componentsRecord, s rank.Scored, profile rank.Profile
 // keep the stored record byte-identical to a pre-D16 one.
 func fillSupersessionEvidence(rec *componentsRecord, s rank.Scored) {
 	rec.SupBy, rec.SupAt = s.SupBy, s.SupAt
+}
+
+// constrainSupersession applies R65 to one result set: a superseded message is
+// never placed above a live message that supersedes it. Both retrieval surfaces
+// call it LAST, after every cut that decides membership, because the ruling
+// binds messages "in the same result set" — running it before search's top-K
+// cut would let a low-ranked successor drag the superseded message out of the
+// results altogether, and R65 demotes, never hides.
+func (d *Daemon) constrainSupersession(scored []rank.Scored, rows map[string]projection.RankRow) ([]rank.Scored, error) {
+	var superseded []string
+	for _, s := range scored {
+		if rows[s.MessageID].SupersededBy != "" {
+			superseded = append(superseded, s.MessageID)
+		}
+	}
+	if len(superseded) == 0 {
+		return scored, nil
+	}
+	live, err := d.proj.LiveSuperseders(superseded)
+	if err != nil {
+		return nil, err
+	}
+	return rank.ApplySupersessionOrder(scored, live), nil
 }
 
 // Search: FTS top-100 + vector top-100 → RRF k=60 → percentile → P0 search
@@ -364,6 +395,9 @@ func (d *Daemon) Search(opts SearchOptions) (*SearchOutput, error) {
 		})
 	} else if len(scored) > opts.K {
 		scored = scored[:opts.K]
+	}
+	if scored, err = d.constrainSupersession(scored, rows); err != nil {
+		return nil, err
 	}
 	out, err := d.finishRetrieval(scored, rows, profile, mode, spec)
 	if err != nil {
@@ -823,6 +857,12 @@ func (d *Daemon) Digest(opts DigestOptions) (*DigestOutput, error) {
 	} else {
 		scored = rank.Rank(cands, digestProfile, d.now())
 	}
+	// R65. This crosses mandatory classes too: "may never rank above" has no
+	// exception for a pinned or addressed message, and one that the budget then
+	// drops is still counted in omitted_mandatory_count below.
+	if scored, err = d.constrainSupersession(scored, rows); err != nil {
+		return nil, err
+	}
 
 	interactionID := d.newUUID()
 	// N4 (spec §8.4): disputed sender summaries carry a visible marker
@@ -1027,11 +1067,30 @@ func (d *Daemon) WhyRanked(interactionID, messageID string) (string, error) {
 	// reproduce the feature, and says explicitly when a profile does not score
 	// it, so a zero here is never mistaken for "nothing superseded this".
 	term("SUP", rec.Sup, rec.Weights.Sup, supersessionEvidence(rec.SupBy, rec.SupAt, profile))
+	if rec.BaseRank > 0 {
+		b.WriteString(orderLine(rec, finalRank))
+	}
 	if rec.Mandatory != "" {
 		fmt.Fprintf(&b, "  mandatory: %s (inclusion class — not an additive score term)\n", rec.Mandatory)
 	}
 	fmt.Fprintf(&b, "  total %s\n", rec.Score)
 	return b.String(), nil
+}
+
+// orderLine renders the R65 constraint. It is deliberately NOT shaped like a
+// term line (no "×"/"="): it contributes nothing to the total, and a verifier
+// summing products must not pick it up. It is printed on every result of a
+// constrained set, not only the held ones, because replaying the order needs
+// every base rank — and because a result that moved UP should say why.
+func orderLine(rec componentsRecord, finalRank int) string {
+	line := fmt.Sprintf("  order: base rank %d → final rank %d", rec.BaseRank, finalRank)
+	if len(rec.HeldBelow) > 0 {
+		line += "; held below " + strings.Join(rec.HeldBelow, ",")
+	}
+	if len(rec.HoldCycle) > 0 {
+		line += "; mutual supersession, not enforced against " + strings.Join(rec.HoldCycle, ",")
+	}
+	return line + "   (R65: a superseded message never ranks above a live superseder in the same result set — not an additive score term)\n"
 }
 
 // penaltyEvidence renders the count a positional penalty was derived from and

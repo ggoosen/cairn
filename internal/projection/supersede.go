@@ -18,6 +18,7 @@ package projection
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"github.com/ggoosen/cairn/internal/config"
 )
@@ -161,6 +162,39 @@ func (p *Projection) supersessionChain(messageID string) ([]string, bool, error)
 	// successors. Treated as a cycle for reporting purposes: either way the
 	// answer to "what is current?" is "the graph is not telling you".
 	return chain, true, nil
+}
+
+// LiveSuperseders returns, for each of the given messages, EVERY live message
+// that supersedes it (ids ascending; unsuperseded messages are absent). RankRow
+// carries only the earliest, which is the right answer to "when did this stop
+// being current?" and the wrong one to R65's "what may this not outrank?" —
+// two agents can each supersede one fact, and the constraint binds against
+// both.
+func (p *Projection) LiveSuperseders(messageIDs []string) (map[string][]string, error) {
+	out := map[string][]string{}
+	if len(messageIDs) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(messageIDs))
+	for i, id := range messageIDs {
+		args[i] = id
+	}
+	rows, err := p.db.Query(`SELECT DISTINCT sp.message_id, sp.superseded_by_message_id
+		  FROM `+liveSupersessionJoin+`
+		 WHERE sp.message_id IN (?`+strings.Repeat(",?", len(messageIDs)-1)+`)
+		 ORDER BY sp.message_id, sp.superseded_by_message_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, by string
+		if err := rows.Scan(&id, &by); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], by)
+	}
+	return out, rows.Err()
 }
 
 // SupersessionHistory lists every assertion recorded against one message — the

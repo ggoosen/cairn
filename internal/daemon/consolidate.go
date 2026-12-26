@@ -69,7 +69,7 @@ func (d *Daemon) ConsolidateOnce() (projection.SupersessionCensus, error) {
 	// parked, and doctor is left alone. R45's discipline applies to the
 	// announcement: a subsystem that finds something says so, with the remedy.
 	if c.Cycles > 0 {
-		fmt.Fprintf(d.warn, "consolidation: %d message(s) sit on a supersession CYCLE — each end demotes the other, so neither is current; resolve by retracting the wrong successor or superseding both with one message\n", c.Cycles)
+		fmt.Fprintf(d.warn, "consolidation: %d message(s) sit on a supersession CYCLE — each end claims to replace the other, so neither is current and neither is held below the other; resolve by retracting the wrong successor or superseding both with one message\n", c.Cycles)
 	}
 	return c, nil
 }

@@ -1239,3 +1239,48 @@ verification remains a reviewer claim requiring human assessment. No tests
 are executed and approval still cannot apply changes. Reviewer guidance covers
 successful approaches and durable preferences as well as failures, and avoids
 redundant transient state. Transcript capture remains a separate milestone.
+
+## R65 — A superseded message never ranks above a live message that supersedes it (operator-ruled 2026-12-26)
+
+Answers the RULING-NEEDED in `internal/rank/supersede.go` (BUILD-PLAN D16,
+sprint S19): how strong is supersession? The bounded additive penalty shipped
+as the interim was measured not to meet D16's acceptance criterion, and no
+bounded additive term can, because percentile normalisation over the candidate
+set puts a 0.75–0.90 gap between two matching documents.
+
+**Ruling:** when a superseded message and a live message that supersedes it are
+both in the same result set, the superseded message may never rank above the
+other. It is a hard ordering constraint applied after scoring, not a weight. It
+is recorded as an explicit why-ranked component, so the delivered order stays
+reproducible by an external verifier (R47/R51). It demotes and never hides: the
+superseded message stays in search results, stays fetchable, and keeps its
+attribution.
+
+**Implementation readings** (the implementer's, taken from the text above; the
+operator ruled the paragraph, not these):
+
+1. **Both P0 and P2, both search and digest.** An ordering rule over a recorded
+   relation is not a §9.1 weight, so the "P0 has no penalty term" argument does
+   not reach it. No score changes under any profile.
+2. **The result set is what is returned, not what was considered.** In search
+   the rule runs after the top-K cut, so it never changes which messages come
+   back. If the superseder missed the cut, nothing binds: the superseded
+   message keeps its place, marked `superseded_by`. The digest has no top-K
+   cut, so there the rule runs over every candidate before the budget is spent.
+   On both surfaces a tight budget can drop a message the rule moved down.
+3. **Only recorded, live relations bind, and every one of them does.** A
+   retracted superseder binds nothing. A message superseded by two live
+   messages goes below both. In a chain A→B→C with all three present the order
+   is C, B, A; if B is absent, C does not bind A, because nobody asserted that.
+4. **Mutual supersession** (two devices each superseding the other's message)
+   has no satisfying order. Those pairs keep score order and the trace says so.
+5. **No exception for mandatory inclusion.** A pinned or addressed message is
+   placed below its superseder like any other, which can cost it the head of
+   the digest. If the budget then drops it, it is counted in
+   `omitted_mandatory_count`.
+6. **The 0.15 P2 penalty (`SupersessionPenaltyCap`) stays.** It moves a stale
+   fact relative to unrelated results, which this rule does not do.
+
+The recorded component is the `order:` line: base rank, final rank, and the
+superseders the result was held below. Replay: take results in base-rank order,
+repeatedly emitting the first whose held-below messages have all been emitted.

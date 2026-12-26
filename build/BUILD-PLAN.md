@@ -49,11 +49,12 @@ candidate query now runs one join instead of three: 100k P50 15.6 ms → 12.1 ms
 measured before-and-after interleaved on one machine, results byte-identical,
 no schema change and no duplicated state. Both candidates the item named were
 measured and declined, and the arithmetic for what is left is recorded. See
-PROGRESS.md.
+PROGRESS.md. **S19 (supersession, D16) shipped 2026-12-26** — a superseded
+message never ranks above a live message that supersedes it in the same result
+set, under every profile (R65).
 
-**Seven remain.** Two are ready and need nothing from anyone — **S19**
-(dreaming and pruning) and **S20** (reach). The other five are gated on the
-operator: S6 on a privacy review, S10 on two machines, S11 on kill-criteria
+**Six remain.** One is ready and needs nothing from anyone — **S20** (reach).
+The other five are gated on the operator: S6 on a privacy review, S10 on two machines, S11 on kill-criteria
 sign-off then corpora, and S13/S14 behind those.
 
 S19 and S20 came out of a competitive review on 2026-08-19 (agentmemory, the
@@ -76,25 +77,6 @@ and `make verify` + `make test-race` green before moving on.
 one sprint — see Coverage at the end of this part — so finishing S1–S20 is
 finishing the backlog, with no separate track running alongside. Every
 remaining sprint names its gate in the heading.
-
-### S19 — Dreaming and pruning [ready]
-
-The one architectural stage every comparable system has and Cairn does not.
-Nine independently-built "company brains" all run a consolidation pass;
-Cairn's only answer to memory going stale is a freshness half-life in the
-ranking function, which handles age but not wrongness.
-
-- **D16** supersession, staleness and a consolidation pass (§4)
-
-**Exit:** a fact superseded by a later one stops surfacing ahead of it, the
-demotion is visible in `why-ranked` arithmetic, and the history remains
-fetchable. E9's supersession-accuracy and stale-confidence metrics can be
-computed against a mesh that represents supersession rather than one that
-cannot express it.
-
-**Watch:** this is a ranking-affecting change and R47/R51 reconciliation
-applies. Do not let "consolidation" become an LLM rewriting stored memory —
-that is a §3.7 non-goal and breaks external recomputation.
 
 ### S20 — Reach [ready]
 
@@ -195,7 +177,7 @@ or the sprint set is wrong.
 | S5 ✅ shipped | D1 | agent |
 | S17 ✅ shipped | D14 | agent |
 | S18 ✅ shipped | D15 | agent |
-| S19 | D16 | agent |
+| S19 ✅ shipped | D16 | agent |
 | S20 | D18, D19 | agent |
 | S6 | C3, D17 | agent, after review |
 | S7 ✅ shipped | D6 | agent + operator (signing) |
@@ -506,10 +488,10 @@ simulated clock crosses their window. That is the hook being honest.
   does a mesh that works at 1k messages still work at 100k? Cheap (T0, no
   agent) and the most likely place to find a real limit — **land it with E4**.
 - **Supersession accuracy.** For fact pairs where B supersedes A: returns B
-  (correct) / returns A (**stale**) / returns both undifferentiated. Known
-  structural gap: `relates_to` is payload-only with no projection table, so
-  supersession *across messages* is not queryable — only *within* a message's
-  revision chain. This metric quantifies what that gap costs.
+  (correct) / returns A (**stale**) / returns both undifferentiated.
+  Cross-message supersession is queryable and ordered since D16 (R65), so on
+  asserted pairs this checks that guarantee; on pairs nobody asserted it
+  measures what relying on an explicit assertion costs.
 - **Stale-confidence rate.** Of the stale returns, how often does the agent
   act without signalling uncertainty? A miss is visible to the user; a
   confidently-stale hit is not. This is the dangerous one.
@@ -595,65 +577,6 @@ an honest note rather than block on it.
 `brew install` on a clean machine yields a working `cairn` with no Xcode
 toolchain present. The FIX-F4 guard still holds — a release artifact must be
 a `sqlite_fts5` build, and the workflow must assert that.
-
-### D16 — supersession, staleness, and a consolidation pass (L) [code]
-
-**Provenance:** a competitive review on 2026-08-19 of nine independently-built
-"company brains" (GBrain, mem0, Letta, Zep/Graphiti, Sylph, DIY git+markdown,
-Pletor, Gorgias Cortex, Slite Agent), plus Anthropic's memory tool. Every one
-of them has a consolidation stage — GBrain re-links nightly and flags stale,
-Letta runs a second agent to tidy, Gorgias turns wrong answers into PRs, Slite
-routes staleness to a page owner, the memory tool has Claude delete and rewrite
-its own files. Cairn's entire answer is a freshness half-life, which handles
-**age** but not **wrongness**: a superseded fact written last week still ranks
-high.
-
-Two structural gaps, both verified:
-
-- **`relates_to` has no projection table** (`grep` finds nothing in
-  `schema.sql`). Cross-message supersession is not queryable at all — only
-  revisions *within* one message's chain. B-supersedes-A across two sends is
-  invisible to ranking.
-- **Compaction does not feed retrieval.** `Compaction` in `rankq.go` computes
-  stats and `cairn compact` writes a markdown file; search and digest never
-  read it. The current-state view exists as a document, not a surface.
-
-**What. Three parts, in this order.**
-
-1. **Supersession as an event with an end date.** Zep/Graphiti's model, and it
-   is the right one for an append-only log: *"when a fact changes, the old one
-   gets an end date instead of being overwritten, so you can still ask what was
-   true last March."* Give the relation a projection table with validity
-   bounds; a superseded message is demoted in ranking, not removed, and its
-   history stays fetchable. This yields the memory tool's pruning EFFECT while
-   keeping the audit trail its `delete`/`str_replace` destroys.
-2. **A staleness signal.** Age alone is not staleness — an unrevised
-   architectural decision is old and correct. Prefer signals the log already
-   carries (superseded-by, retraction, contradiction between a message and a
-   later revision of the same subject) over a timer.
-3. **A consolidation pass** on the enricher's cadence: recompute the
-   supersession graph, surface what has gone stale, and make the current-state
-   view queryable rather than a written file.
-
-**Non-negotiable: no LLM rewrites stored memory.** Several systems here have an
-agent that edits its own memory; §3.7 forbids it and R47/R51 make it
-impossible — a model's rewrite cannot be reconciled by an external verifier.
-Consolidation computes *relations and rankings* over immutable content. The
-sanctioned place for distillation stays the agent-side handoff note (C1).
-
-**Acceptance.** A fact superseded by a later one stops outranking it, and the
-demotion appears as a why-ranked component that an external recomputation
-reproduces exactly. History remains fetchable and attributed. `cairn doctor`
-stays clean. Golden corpus and the ≥0.96 ratchet unchanged, with any movement
-explained case by case. A projection schema bump is expected; exercise the
-auto-rebuild.
-
-**Sequencing note.** E9 already defines *supersession accuracy* (returns B /
-returns A / returns both undifferentiated) and *stale-confidence rate*. Those
-measure what this gap costs, and running them first would let evidence size the
-work. But they sit behind S11's operator gate, and part 1 is a structural
-absence rather than a tuning question — so build supersession, and let E9 size
-parts 2 and 3.
 
 ### D17 — live capture hooks (M) [code, after the C3 review]
 

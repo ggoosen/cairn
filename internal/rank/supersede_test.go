@@ -4,6 +4,9 @@ package rank
 // arithmetic properties the daemon-level tests then observe end to end.
 
 import (
+	"math/rand"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,18 +92,15 @@ func TestD16SupersededStopsOutranking(t *testing.T) {
 	}
 }
 
-// The boundary, pinned rather than left to be discovered later: the demotion is
-// CAPPED, so it changes the order only when the two are within the cap of each
+// The boundary of the PENALTY, which is not the guarantee — that is the R65
+// ordering constraint, tested below. The SUP term is CAPPED, so it changes the order only when the two are within the cap of each
 // other. A superseded message that beats its successor on relevance by more
 // than SupersessionPenaltyCap still leads.
 //
-// That is a deliberate property of a bounded demotion, not an oversight. Under
-// search-P2 the R weight is 0.75, so a full percentile gap is 0.75 — five times
-// the cap — and a message that is the ONLY good match for a query is not
-// displaced by a successor the query barely matches. It is the case D16 is
-// about (two near-identical facts about one subject) that the cap decides. If
-// the author rules that supersession should dominate relevance outright, this
-// is the test that changes, and the constant with it.
+// Under search-P2 the R weight is 0.75, so a full percentile gap is five times
+// the cap. This is exactly why R65 exists, and why Rank alone (which scores a
+// candidate pool) is not where supersession is enforced: the constraint runs on
+// the result set, after the cuts.
 func TestD16TheDemotionIsCappedAndDoesNotAlwaysInvert(t *testing.T) {
 	now := supFixture
 	// a is lexical rank 1 and b is absent from every list: a full percentile
@@ -179,6 +179,141 @@ func TestD16UnsupersededScoresAreBitIdentical(t *testing.T) {
 			float64(w.Dup*c.Dup) + float64(w.Sat*c.Sat)
 		if got := w.score(c); got != withoutSup {
 			t.Fatalf("%s: adding the SUP term moved an unsuperseded score: %v vs %v", p, got, withoutSup)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// R65 — the ordering constraint, over a result set and nothing else.
+// ---------------------------------------------------------------------------
+
+// setOf builds a result set already in score order: the first id scores highest.
+func setOf(ids ...string) []Scored {
+	out := make([]Scored, len(ids))
+	for i, id := range ids {
+		out[i].MessageID, out[i].Score = id, float64(len(ids)-i)
+	}
+	return out
+}
+
+func idsOf(s []Scored) string {
+	ids := make([]string, len(s))
+	for i := range s {
+		ids[i] = s[i].MessageID
+	}
+	return strings.Join(ids, " ")
+}
+
+func TestR65OrderingConstraint(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   []string
+		live map[string][]string
+		want string
+	}{
+		{"pair", []string{"a", "b"}, map[string][]string{"a": {"b"}}, "b a"},
+		{"already satisfied", []string{"b", "a"}, map[string][]string{"a": {"b"}}, "b a"},
+		{"drops just beneath its superseder, past unrelated results, and no further",
+			[]string{"a", "x", "b", "y"}, map[string][]string{"a": {"b"}}, "x b a y"},
+		{"chain a→b→c, worst case first",
+			[]string{"a", "b", "c", "x"}, map[string][]string{"a": {"b"}, "b": {"c"}}, "c b a x"},
+		{"chain with the middle absent: only recorded relations bind",
+			[]string{"a", "c"}, map[string][]string{"a": {"b"}, "b": {"c"}}, "a c"},
+		{"superseder outside the set", []string{"a", "x"}, map[string][]string{"a": {"b"}}, "a x"},
+		{"retracted superseder is not in live", []string{"a", "b"}, map[string][]string{}, "a b"},
+		{"below EVERY superseder, not just the nearest",
+			[]string{"a", "b", "x", "c"}, map[string][]string{"a": {"b", "c"}}, "b x c a"},
+		{"one message superseding two keeps their order",
+			[]string{"a", "b", "c"}, map[string][]string{"a": {"c"}, "b": {"c"}}, "c a b"},
+		{"a mutual pair keeps base order", []string{"a", "b"}, map[string][]string{"a": {"b"}, "b": {"a"}}, "a b"},
+		{"a cycle is still held below an outside superseder",
+			[]string{"a", "b", "c"}, map[string][]string{"a": {"b"}, "b": {"a", "c"}}, "a c b"},
+		{"self-reference is ignored", []string{"a", "b"}, map[string][]string{"a": {"a"}}, "a b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := setOf(tc.in...)
+			got := ApplySupersessionOrder(setOf(tc.in...), tc.live)
+			if idsOf(got) != tc.want {
+				t.Fatalf("got %q, want %q", idsOf(got), tc.want)
+			}
+			// a permutation that touches no score
+			score := map[string]float64{}
+			for _, s := range before {
+				score[s.MessageID] = s.Score
+			}
+			for _, s := range got {
+				if s.Score != score[s.MessageID] {
+					t.Fatalf("the constraint changed %s's score", s.MessageID)
+				}
+			}
+		})
+	}
+}
+
+// When nothing binds, nothing is recorded: an unsuperseded corpus must store
+// the records it always did.
+func TestR65RecordsNothingWhenNothingBinds(t *testing.T) {
+	for _, live := range []map[string][]string{nil, {"a": {"elsewhere"}}} {
+		for _, s := range ApplySupersessionOrder(setOf("a", "b"), live) {
+			if s.BaseRank != 0 || s.HeldBelow != nil || s.HoldCycle != nil {
+				t.Fatalf("recorded a constraint that did not bind: %+v", s.Components)
+			}
+		}
+	}
+}
+
+// The final order is a pure function of what is recorded: replaying BaseRank
+// and HeldBelow alone reproduces it, over many random graphs (cycles
+// included), and the guarantee holds for every non-mutual pair.
+func TestR65OrderReplaysFromTheRecordedComponents(t *testing.T) {
+	rng := rand.New(rand.NewSource(65))
+	for trial := 0; trial < 500; trial++ {
+		n := 2 + rng.Intn(9)
+		ids := make([]string, n)
+		for i := range ids {
+			ids[i] = string(rune('a' + i))
+		}
+		live := map[string][]string{}
+		for e := rng.Intn(2 * n); e > 0; e-- {
+			from, to := ids[rng.Intn(n)], ids[rng.Intn(n)]
+			if !slices.Contains(live[from], to) {
+				live[from] = append(live[from], to)
+			}
+		}
+		got := ApplySupersessionOrder(setOf(ids...), live)
+		if len(got) != n {
+			t.Fatalf("trial %d: %d results in, %d out", trial, n, len(got))
+		}
+		if got[0].BaseRank == 0 {
+			continue
+		}
+		at := map[string]int{}
+		for i, s := range got {
+			at[s.MessageID] = i
+		}
+		for _, s := range got {
+			for _, by := range live[s.MessageID] {
+				if by == s.MessageID || slices.Contains(s.HoldCycle, by) {
+					continue
+				}
+				if at[by] > at[s.MessageID] {
+					t.Fatalf("trial %d: %s ranks above its superseder %s in %q (live %v)", trial, s.MessageID, by, idsOf(got), live)
+				}
+			}
+		}
+		// independent replay: linear scan, no heap
+		left := slices.Clone(got)
+		slices.SortFunc(left, func(a, b Scored) int { return a.BaseRank - b.BaseRank })
+		done := map[string]bool{}
+		for i := 0; len(left) > 0; i++ {
+			k := slices.IndexFunc(left, func(s Scored) bool {
+				return !slices.ContainsFunc(s.HeldBelow, func(id string) bool { return !done[id] })
+			})
+			if k < 0 || left[k].MessageID != got[i].MessageID {
+				t.Fatalf("trial %d: replay diverges at %d from %q", trial, i, idsOf(got))
+			}
+			done[left[k].MessageID] = true
+			left = slices.Delete(left, k, k+1)
 		}
 	}
 }

@@ -39,8 +39,9 @@ type weightSet struct {
 	// Sup is the D16 supersession demotion, NEGATIVE for the same reason
 	// Dup/Sat are: the feature is an ordinary [0,1] number and the weight IS
 	// the cap, so the printed product is the demotion itself. P0 profiles leave
-	// it at 0 — see internal/rank/supersede.go for why that is a conservative
-	// reading of a spec gap rather than a preference.
+	// it at 0: §9.1 gives P0 no penalty term, and the guarantee that a
+	// superseded message does not outrank its successor comes from the R65
+	// ordering constraint (internal/rank/supersede.go), not from this weight.
 	Sup      float64
 	halfLife time.Duration
 }
@@ -163,9 +164,19 @@ type Components struct {
 	// times a NEGATIVE weight equal to the cap. SupBy/SupAt are the EVIDENCE —
 	// which live message ended this fact, and when — so the feature is
 	// recomputable by looking the relation up, not merely asserted.
-	Sup     float64
-	SupBy   string
-	SupAt   string
+	Sup   float64
+	SupBy string
+	SupAt string
+	// R65 ordering constraint. NOT a score term: it never moves Score, it moves
+	// position. BaseRank is the 1-based position in the result set before the
+	// constraint ran (0 = nothing in this result set was constrained);
+	// HeldBelow names the live superseders in the set that this result may not
+	// precede; HoldCycle names those ignored because the supersession is
+	// mutual. Final order is a pure function of (BaseRank, HeldBelow).
+	BaseRank  int
+	HeldBelow []string
+	HoldCycle []string
+
 	RRF     float64
 	LexRank int
 	VecRank int

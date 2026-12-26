@@ -826,15 +826,14 @@ const (
 	// property of the weight rather than a clamp hidden in the arithmetic, and
 	// the printed product IS the demotion.
 	//
-	// WHY 0.15, and why that is a RULING-NEEDED rather than a choice. Spec §9.1
-	// names two penalties (duplicate, thread saturation) and caps each at 0.15;
-	// it says NOTHING about supersession, because §9.1 predates the idea. The
-	// conservative reading is therefore to introduce no new magnitude class: the
-	// one penalty bound the spec states is the bound this one takes. A
-	// supersession demotion large enough to bury the old fact would also be a
-	// deletion in all but name, and D16 is explicit that this is demotion, not
-	// deletion — the superseded message stays fetchable, attributed, and
-	// findable, it simply stops outranking its successor.
+	// WHY 0.15. Spec §9.1 names two penalties (duplicate, thread saturation) and
+	// caps each at 0.15; it says nothing about supersession, so this introduces
+	// no new magnitude class. It does NOT guarantee that a superseded message
+	// ranks below its successor — no bounded term can — and does not need to:
+	// R65 (operator-ruled 2026-12-26) makes that a hard ordering constraint,
+	// which has no tunable and lives in internal/rank/supersede.go. What this
+	// weight still does is lower a stale fact relative to UNRELATED results,
+	// under P2 profiles only.
 	SupersessionPenaltyCap = 0.15
 	// SupersededPenaltyValue is the [0,1] SUP feature carried by a message that
 	// has been superseded. Binary, for the same reason S8's duplicate feature is

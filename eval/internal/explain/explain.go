@@ -66,6 +66,14 @@ type Explanation struct {
 	// ±mandatory ablation cannot be done by zeroing a weight.
 	Mandatory string
 
+	// BaseRank and HeldBelow are the published R65 ordering constraint: the
+	// position before it ran, and the superseders in the same result set that
+	// this result may not precede. Zero/nil when nothing in the set was
+	// constrained. Like Mandatory it is not an additive term, so a recompute
+	// that only re-sorts by score would silently ablate it as well.
+	BaseRank  int
+	HeldBelow []string
+
 	Raw string
 }
 
@@ -114,6 +122,10 @@ func Parse(out string) (*Explanation, error) {
 				return nil, fmt.Errorf("why-ranked: unparseable total %q", trimmed)
 			}
 			e.Total = v
+		case strings.HasPrefix(trimmed, "order: "):
+			if err := e.parseOrder(trimmed); err != nil {
+				return nil, err
+			}
 		case strings.HasPrefix(trimmed, "mandatory:"):
 			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "mandatory:"))
 			if i := strings.Index(rest, " "); i > 0 {
@@ -154,6 +166,23 @@ func (e *Explanation) parseHeader(line string) error {
 	p := fields[3]
 	p = strings.TrimPrefix(p, "(profile=")
 	e.Profile = strings.TrimSuffix(p, ")")
+	return nil
+}
+
+// order: "order: base rank 1 → final rank 2; held below <id>[,<id>]   (R65: …)"
+func (e *Explanation) parseOrder(line string) error {
+	line, _, _ = strings.Cut(line, "   (")
+	for i, part := range strings.Split(strings.TrimPrefix(line, "order: "), "; ") {
+		switch {
+		case i == 0:
+			var final int
+			if _, err := fmt.Sscanf(part, "base rank %d → final rank %d", &e.BaseRank, &final); err != nil {
+				return fmt.Errorf("why-ranked: unparseable order line %q", line)
+			}
+		case strings.HasPrefix(part, "held below "):
+			e.HeldBelow = strings.Split(strings.TrimPrefix(part, "held below "), ",")
+		}
+	}
 	return nil
 }
 

@@ -7195,3 +7195,56 @@ and never over-demotes, so nothing is hidden that should be visible. Marked
 is unmet, and I am recording that rather than restating the criterion to match
 what was built. E9's supersession-accuracy metric would now score this as
 "returns A (stale)", which is the failure mode that metric exists to catch.
+
+### D16 / S19 complete — supersession is an ordering constraint (R65, 2026-12-26)
+
+The operator ruled option 2 of the three above: a superseded message may never
+rank above a live message that supersedes it, when both are in the same result
+set. Recorded as R65. This closes the ruling the previous section asked for;
+its "NOT shippable" verdict described the penalty alone.
+
+**What changed.** `rank.ApplySupersessionOrder` runs last on the finished
+result set, on both retrieval surfaces and under every profile. It changes
+positions, never scores or membership (budget truncation still follows it).
+`projection.LiveSuperseders` supplies every live superseder, because `RankRow`
+carries only the earliest and the rule binds against all of them; it is queried
+only when a result is actually superseded. The stored explanation gained
+`base_rank`, `held_below` and `hold_cycle`, absent when nothing binds.
+`why-ranked` prints them as an `order:` line. No projection schema change: the
+relation was already projected at v10. The 0.15 P2 penalty is kept.
+
+**Measured on the real binary**, before this change and after it, the previous
+section's scenario (two facts, the second superseding the first), after
+`cairn supersede`:
+
+| profile | extra messages | before: rank 1 / rank 2 | after: rank 1 / rank 2 |
+|---|---|---|---|
+| P0 | 0 | old 0.9700 / new 0.0700 | new 0.0700 / old 0.9700 |
+| P0 | 25 | old 0.9700 / new 0.0700 | new 0.0700 / old 0.9700 |
+| P2 | 0 | old 0.6755 / new 0.0755 | new 0.0755 / old 0.6755 |
+| P2 | 25 | old 0.6755 / new 0.0755 | new 0.0755 / old 0.6755 |
+
+Rank and score therefore no longer agree on a constrained result set, by
+design; the `order:` line is where a reader finds out why.
+
+**Tests.** `internal/daemon/r65_order_test.go` (both profiles, 0 and 25
+unrelated messages, digest, mandatory class, two superseders, chain,
+retraction, top-K edge), `cmd/cairn/supersede_test.go` (the acceptance through
+the CLI, doctor included), a 500-graph replay property test in `internal/rank`,
+and the D16 reconciliation test now replays the delivered ORDER from the printed
+traces as well as the score. Returning the unconstrained order fails six daemon
+tests and the CLI test; hiding `held_below` from the trace fails the
+reconciliation; binding only one superseder fails the chain test.
+
+**One existing assertion changed on purpose.** `TestD16P0IsUnchangedButStillWarns`
+pinned an unchanged P0 order, the conservative reading of the then-pending
+ruling. It now pins unchanged P0 scores and exactly one permitted move. The
+golden corpus contains no supersessions and did not move.
+
+The evaluation harness re-applies the constraint when it recomputes an ablation;
+otherwise a "no freshness" arm would also have removed supersession.
+
+**Limits worth knowing.** With `--k 1`, or whenever the replacement misses the
+top-K cut, search still returns the superseded message, marked. A pinned or
+addressed message that has been superseded loses its place at the head of the
+digest (R65 reading 5).

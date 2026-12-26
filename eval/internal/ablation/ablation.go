@@ -349,11 +349,48 @@ func byScoreWithout(terms ...string) Rerank {
 		sort.SliceStable(out, func(i, j int) bool {
 			return scoreWithout(out[i], terms) > scoreWithout(out[j], terms)
 		})
+		out = holdSuperseded(out)
 		for i := range out {
 			out[i].Hit.Rank = i + 1
 		}
 		return out
 	}
+}
+
+// holdSuperseded re-applies Cairn's R65 ordering constraint after a score
+// re-sort: emit in order, but a result only once everything it was held below
+// has been emitted. Without this an arm named "no freshness" would also remove
+// supersession, and measure two things.
+func holdSuperseded(in []Ranked) []Ranked {
+	left := append([]Ranked(nil), in...)
+	waiting := map[string]bool{} // not yet emitted
+	for _, r := range left {
+		if r.Exp != nil {
+			waiting[r.Exp.MessageID] = true
+		}
+	}
+	out := make([]Ranked, 0, len(in))
+	for len(left) > 0 {
+		pick := 0 // Cairn publishes no cyclic holds; if one appears, keep score order
+		for i, r := range left {
+			free := true
+			if r.Exp != nil {
+				for _, id := range r.Exp.HeldBelow {
+					free = free && !waiting[id]
+				}
+			}
+			if free {
+				pick = i
+				break
+			}
+		}
+		if e := left[pick].Exp; e != nil {
+			delete(waiting, e.MessageID)
+		}
+		out = append(out, left[pick])
+		left = append(left[:pick], left[pick+1:]...)
+	}
+	return out
 }
 
 func scoreWithout(r Ranked, terms []string) float64 {
