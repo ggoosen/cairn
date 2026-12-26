@@ -2,7 +2,7 @@
 
 # Cairn 🪨
 
-**A private, crash-safe message and knowledge mesh for AI agents — so your sessions stop needing you as the copy-paste courier.**
+**One private, auditable memory shared by every AI agent you run — across vendors and across your own machines.**
 
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-blue.svg)](https://polyformproject.org/licenses/noncommercial/1.0.0/)
 [![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
@@ -16,13 +16,14 @@
 
 </div>
 
-Cairn gives every AI agent session on your machines a shared, searchable memory. An agent asks for what it needs and receives a **ranked, provenance-preserving answer within a hard context budget** — and can deliberately fetch the original material when it matters. Agents are never handed a raw inbox.
+Agent tools now ship their own memory, and each one stops at its own edge: one vendor, one tool, often one project on one machine. Cairn is the memory that sits *between* them — Claude Code, Codex, a desktop chat app, anything that speaks MCP or can read a file, on every machine you own, with no third party in the data path. An agent asks for what it needs and receives a **ranked, provenance-preserving answer within a hard context budget** — and can deliberately fetch the original material when it matters. Agents are never handed a raw inbox.
 
 Like the trail-marker stones it's named for: every message is immutable once placed, readable by whoever passes next, needs no coordinator, and the meaning compounds as more are added.
 
 ## Contents
 
 - [The problem](#the-problem)
+- [When to use Cairn, and when not to](#when-to-use-cairn-and-when-not-to)
 - [What Cairn does](#what-cairn-does)
 - [The rest of the surface](#the-rest-of-the-surface)
 - [How it's built](#how-its-built)
@@ -39,6 +40,46 @@ Like the trail-marker stones it's named for: every message is immutable once pla
 ## The problem
 
 If you run multiple AI agent sessions — Claude Code here, Codex there, a chat session on another machine — you already know the failure mode: **you are the message bus.** Decisions, research, files, and context move between sessions by manual copy-paste. It's slow, it's lossy, and nothing compounds: the same knowledge gets re-explained to every new session forever.
+
+## When to use Cairn, and when not to
+
+Cairn was designed when agent tools had no memory of their own. That is no
+longer true, so it is worth being exact about what is left.
+
+**Use the memory your tool already has** if you work in one agent tool on one
+machine. Built-in project memory costs nothing to set up, and for that case
+Cairn is a daemon you do not need.
+
+**Cairn earns its keep when one of these is true:**
+
+- **More than one vendor.** A decision made in a Claude Code session has to be
+  findable from Codex, or from a chat app, without you carrying it across.
+  Built-in memories do not cross that line; MCP and plain files do.
+- **More than one machine, and no cloud.** Your laptop and your workstation
+  converge peer-to-peer over your own network. Nothing is uploaded anywhere.
+- **You need to know where a memory came from.** Every item is a signed,
+  immutable event with its author and history; a superseded fact is demoted,
+  never erased; and every ranking prints arithmetic you can recompute by hand.
+  A memory that a model silently rewrote cannot offer that.
+- **Agents you do not fully trust write to it.** Everything read back is
+  wrapped as untrusted data, and a session can be confined to a tier and a
+  topic subtree.
+
+**What Cairn does not do, said plainly:**
+
+- **It does not reach cloud-hosted agent sessions.** The daemon lives on your
+  machine and listens on a local socket. A session running in a vendor's cloud
+  container (Claude Code on the web, a hosted coding agent) cannot see your
+  mesh, and nothing in Cairn tunnels to it. "No cloud, ever" is the design;
+  this is its price. Those sessions should say so and carry on, and their
+  handoff belongs wherever that session's output already goes.
+- **It does not consolidate memory with a model.** Cairn records that one fact
+  superseded another and ranks accordingly; it never lets a model rewrite what
+  is stored. Reviewed consolidation exists only as proposals a human approves
+  ([manual handoff review](docs/handoff-review.md)).
+- **It has not yet been shown to beat a folder of Markdown and `grep`.** That
+  comparison is the first thing the [evaluation harness](eval/) exists to run,
+  and it has not been run. See [Status](#status).
 
 ## What Cairn does
 
